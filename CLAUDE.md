@@ -229,7 +229,7 @@ El promedio por explosivo («Detección de TNT») entra en fortalezas/debilidade
 | 5 | Control veterinario + CRUD perros/caniles (admin/vet), mover perros respetando capacidad | ✅ hecha |
 | 6 | Gráfica de progreso y radar + exportar a PDF (web `window.print`; nativo `expo-print`) | ✅ hecha |
 | 7 | Supabase: esquema, RLS, auth, login, store con Supabase + modo demo de respaldo | ✅ proyecto `oceoyeqlvaarqingsugm` con esquema + seed; `.env` creado |
-| 8 | PWA final (íconos, offline) y despliegue | pendiente |
+| 8 | PWA final (íconos, offline) y despliegue | ✅ íconos + Vercel (`perreros.vercel.app`); offline básico (sw.js) |
 
 ## Commits
 - **Solo cuando el usuario lo pida explícitamente.**
@@ -281,3 +281,7 @@ El promedio por explosivo («Detección de TNT») entra en fortalezas/debilidade
   pegó a mano). Con `.env` la app pide login: para `npm run check` (modo demo) renombrar `.env` temporalmente.
 - 2026-12-13: Los proyectos nuevos de Supabase no dan GRANT automático a `authenticated` en tablas de `public`: sin
   `20261213000000_permisos_authenticated.sql` el perfil no se leía (rol caía a Usuario). RLS sigue decidiendo por rol.
+- 2026-12-13: GitHub `Daniellsm1/perreros` (sin `.env` ni PDF). Vercel proyecto `perreros` (team daniellsm1s-projects), cada push
+  a main despliega. `vercel.json`: build `npx expo export -p web`, salida `dist`, cleanUrls y rewrites `/perro/:id` →
+  `/perro/%5Bid%5D` (sin .html: con cleanUrls el .html redirige) para perros creados después del build. Variables
+  `EXPO_PUBLIC_SUPABASE_*` cargadas en Vercel (producción, preview y desarrollo).
