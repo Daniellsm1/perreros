@@ -1,0 +1,23 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "npx expo export -p web",
+  "outputDirectory": "dist",
+  "cleanUrls": true,
+  "rewrites": [
+    { "source": "/perro/:id", "destination": "/perro/%5Bid%5D.html" },
+    { "source": "/evaluar/:id", "destination": "/evaluar/%5Bid%5D.html" },
+    { "source": "/bitacora/:id", "destination": "/bitacora/%5Bid%5D.html" },
+    { "source": "/doble-ciego/:id", "destination": "/doble-ciego/%5Bid%5D.html" }
+  ],
+  "headers": [
+    {
+      "source": "/sw.js",
+      "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
+    },
+    {
+      "source": "/manifest.json",
+      "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
+    }
+  ]
+}
