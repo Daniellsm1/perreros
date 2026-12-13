@@ -1,0 +1,287 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type PropsWithChildren } from 'react';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { CANILES, PERROS } from '@/data/mock';
+import { bitacoraDemo, evaluacionesDemo, vetDemo } from '@/data/demo';
+import type { DobleCiego } from '@/data/dobleCiego';
+import type { Evaluacion } from '@/data/plantillas';
+import type { Canil, EntradaBitacora, EstadoDia, Perro, RegistroVet } from '@/data/types';
+import { deIso, iso } from '@/lib/fechas';
+import * as M from '@/lib/mapeo';
+import { MODO_DEMO, sb } from '@/lib/supabase';
+
+// Datos de la unidad. Dos modos:
+// · Supabase: carga todas las tablas al iniciar sesión; cada cambio se aplica al instante en pantalla y se
+//   envía a la base. Si la base lo rechaza (RLS, cupo del canil…) se muestra el aviso y se recarga.
+// · Demo (sin .env): datos de ejemplo guardados en el dispositivo con AsyncStorage.
+// Los caniles son fijos y vienen de data/mock.ts (la tabla `caniles` tiene la misma estructura).
+
+const K = {
+  perros: 'perreros:perros:v1',
+  asistencia: 'perreros:asistencia:v1',
+  evaluaciones: 'perreros:evaluaciones:v1',
+  bitacora: 'perreros:bitacora:v1',
+  dobles: 'perreros:dobleciego:v1',
+  vets: 'perreros:vet:v1',
+};
+
+// Asistencia: perroId → fecha → estado (solo lunes a jueves; vie–dom es descanso fijo).
+type Asistencia = Record<string, Record<string, EstadoDia>>;
+type Op = (c: SupabaseClient) => PromiseLike<{ error: { message: string } | null }>;
+
+interface StoreCtx {
+  cargando: boolean;
+  error: string | null;
+  limpiarError: () => void;
+  recargar: () => Promise<void>;
+  caniles: Canil[];
+  perros: Perro[];
+  perro: (id: string) => Perro | undefined;
+  canil: (id: string) => Canil | undefined;
+  perrosDe: (canilId: string) => Perro[];
+  /** Devuelve el id nuevo, o null si el canil no tiene cupo. */
+  agregarPerro: (p: Omit<Perro, 'id'>) => string | null;
+  /** Actualiza datos; si cambia de canil valida el cupo. Devuelve false si no hay cupo. */
+  actualizarPerro: (p: Perro) => boolean;
+  /** Elimina el perro y todos sus registros. */
+  eliminarPerro: (id: string) => void;
+  cupoLibre: (canilId: string, excepto?: string) => boolean;
+  estadoDia: (perro: Perro, fecha: string) => EstadoDia;
+  esDiaLaboral: (fecha: string) => boolean;
+  setEstadoDia: (perroId: string, fecha: string, e: EstadoDia) => void;
+  evaluacionesDe: (perroId: string) => Evaluacion[];
+  evaluacion: (id: string) => Evaluacion | undefined;
+  guardarEvaluacion: (ev: Omit<Evaluacion, 'id'> & { id?: string }) => void;
+  eliminarEvaluacion: (id: string) => void;
+  bitacoraDe: (perroId: string) => EntradaBitacora[];
+  entradaBitacora: (id: string) => EntradaBitacora | undefined;
+  guardarBitacora: (e: Omit<EntradaBitacora, 'id'> & { id?: string }) => void;
+  eliminarBitacora: (id: string) => void;
+  dobleCiegoDe: (perroId: string) => DobleCiego[];
+  dobleCiego: (id: string) => DobleCiego | undefined;
+  guardarDobleCiego: (d: Omit<DobleCiego, 'id'> & { id?: string }) => void;
+  eliminarDobleCiego: (id: string) => void;
+  vetDe: (perroId: string) => RegistroVet[];
+  registroVet: (id: string) => RegistroVet | undefined;
+  guardarVet: (r: Omit<RegistroVet, 'id'> & { id?: string }) => void;
+  eliminarVet: (id: string) => void;
+}
+
+const Ctx = createContext<StoreCtx | null>(null);
+
+const esDiaLaboral = (fecha: string) => {
+  const d = deIso(fecha).getDay(); // 0 domingo
+  return d >= 1 && d <= 4; // lunes a jueves
+};
+
+// Ids de texto generados en el cliente (p. ej. «n…» para caninos nuevos): únicos y legibles en la URL.
+const nuevoId = (prefijo: string) => `${prefijo}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
+function porPerro<T extends { perroId: string }>(lista: T[], orden: (a: T, b: T) => number) {
+  const m = new Map<string, T[]>();
+  lista.forEach((x) => m.set(x.perroId, [...(m.get(x.perroId) ?? []), x]));
+  m.forEach((l) => l.sort(orden));
+  return m;
+}
+
+// Perros guardados en el dispositivo con el formato anterior: edad en texto y estados retirados.
+function normalizar(p: Perro): Perro {
+  const viejo = p as unknown as { edad?: string; estado: string };
+  const estado = viejo.estado === 'observacion' ? 'veterinaria' : viejo.estado === 'adiestramiento' ? 'disponible' : p.estado;
+  let fechaNac = p.fechaNac;
+  if (!fechaNac) {
+    const anios = parseInt(viejo.edad ?? '', 10) || 0;
+    const d = new Date();
+    d.setFullYear(d.getFullYear() - anios, d.getMonth() - 1);
+    fechaNac = iso(d);
+  }
+  return { ...p, estado, fechaNac };
+}
+
+function traducir(msg: string) {
+  if (/row-level security|permission denied/i.test(msg)) return 'No tienes permiso para hacer este cambio.';
+  if (/Failed to fetch|Network|fetch/i.test(msg)) return 'Sin conexión con el servidor: el cambio no se guardó.';
+  return msg; // los mensajes de la base (cupo, especialidad) ya están en español
+}
+
+export function StoreProvider({ children }: PropsWithChildren) {
+  const [perros, setPerros] = useState<Perro[]>(MODO_DEMO ? PERROS : []);
+  const [asistencia, setAsistencia] = useState<Asistencia>({});
+  const [evaluaciones, setEvaluaciones] = useState<Evaluacion[]>(() => (MODO_DEMO ? evaluacionesDemo(PERROS) : []));
+  const [bitacora, setBitacora] = useState<EntradaBitacora[]>(() => (MODO_DEMO ? bitacoraDemo(PERROS) : []));
+  const [dobles, setDobles] = useState<DobleCiego[]>([]);
+  const [vets, setVets] = useState<RegistroVet[]>(() => (MODO_DEMO ? vetDemo(PERROS) : []));
+  const [cargando, setCargando] = useState(!MODO_DEMO);
+  const [error, setError] = useState<string | null>(null);
+
+  const recargar = useCallback(async () => {
+    const c = sb();
+    if (MODO_DEMO) {
+      const filas = await AsyncStorage.multiGet(Object.values(K)).catch(() => []);
+      const v = Object.fromEntries(filas.map(([k, x]) => [k, x ? JSON.parse(x) : null]));
+      if (v[K.perros]) setPerros((v[K.perros] as Perro[]).map(normalizar));
+      if (v[K.asistencia]) setAsistencia(v[K.asistencia]);
+      if (v[K.evaluaciones]) setEvaluaciones(v[K.evaluaciones]);
+      if (v[K.bitacora]) setBitacora(v[K.bitacora]);
+      if (v[K.dobles]) setDobles(v[K.dobles]);
+      if (v[K.vets]) setVets(v[K.vets]);
+      return;
+    }
+    if (!c) return;
+    const [p, a, e, b, d, v] = await Promise.all([
+      c.from('perros').select('*').order('id'),
+      c.from('asistencia').select('*'),
+      c.from('evaluaciones').select('*'),
+      c.from('bitacora').select('*'),
+      c.from('doble_ciego').select('*'),
+      c.from('control_vet').select('*'),
+    ]);
+    const fallo = [p, a, e, b, d, v].find((r) => r.error);
+    if (fallo?.error) setError(traducir(fallo.error.message));
+    if (p.data) setPerros(p.data.map(M.perroDe));
+    if (a.data) setAsistencia(M.asistenciaDe(a.data));
+    if (e.data) setEvaluaciones(e.data.map(M.evaluacionDe));
+    if (b.data) setBitacora(b.data.map(M.bitacoraDe));
+    if (d.data) setDobles(d.data.map(M.dobleCiegoDe));
+    if (v.data) setVets(v.data.map(M.vetDe));
+    setCargando(false);
+  }, []);
+
+  useEffect(() => {
+    recargar();
+  }, [recargar]);
+
+  /** Aplica el cambio en pantalla y lo persiste (AsyncStorage en demo; Supabase con reversión si falla). */
+  const persistir = useCallback(
+    (clave: string, valor: unknown, ops: Op[]) => {
+      if (MODO_DEMO) {
+        AsyncStorage.setItem(clave, JSON.stringify(valor)).catch(() => {});
+        return;
+      }
+      const c = sb();
+      if (!c) return;
+      (async () => {
+        for (const op of ops) {
+          const { error: e } = await op(c);
+          if (e) {
+            setError(traducir(e.message));
+            await recargar();
+            return;
+          }
+        }
+      })();
+    },
+    [recargar]
+  );
+
+  const value = useMemo<StoreCtx>(() => {
+    const porCanil = new Map<string, Perro[]>();
+    perros.forEach((p) => porCanil.set(p.canilId, [...(porCanil.get(p.canilId) ?? []), p]));
+    const cupoLibre = (canilId: string, excepto?: string) => {
+      const canil = CANILES.find((c) => c.id === canilId);
+      return !!canil && (porCanil.get(canilId) ?? []).filter((x) => x.id !== excepto).length < canil.capacidad;
+    };
+    const evPorPerro = porPerro(evaluaciones, (a, b) => a.semana - b.semana || (a.fecha < b.fecha ? -1 : 1));
+    const bitPorPerro = porPerro(bitacora, (a, b) => (a.fecha < b.fecha ? -1 : 1));
+    const vetPorPerro = porPerro(vets, (a, b) => (a.fecha < b.fecha ? 1 : -1));
+
+    const setP = (next: Perro[], ops: Op[]) => (setPerros(next), persistir(K.perros, next, ops));
+    const setE = (next: Evaluacion[], ops: Op[]) => (setEvaluaciones(next), persistir(K.evaluaciones, next, ops));
+    const setB = (next: EntradaBitacora[], ops: Op[]) => (setBitacora(next), persistir(K.bitacora, next, ops));
+    const setD = (next: DobleCiego[], ops: Op[]) => (setDobles(next), persistir(K.dobles, next, ops));
+    const setV = (next: RegistroVet[], ops: Op[]) => (setVets(next), persistir(K.vets, next, ops));
+
+    return {
+      cargando,
+      error,
+      limpiarError: () => setError(null),
+      recargar,
+      caniles: CANILES,
+      perros,
+      perro: (id) => perros.find((p) => p.id === id),
+      canil: (id) => CANILES.find((c) => c.id === id),
+      perrosDe: (id) => porCanil.get(id) ?? [],
+      cupoLibre,
+      agregarPerro: (p) => {
+        if (!cupoLibre(p.canilId)) return null;
+        const nuevo = { ...p, id: nuevoId('n') };
+        setP([...perros, nuevo], [(c) => c.from('perros').insert(M.filaPerro(nuevo))]);
+        return nuevo.id;
+      },
+      actualizarPerro: (p) => {
+        const antes = perros.find((x) => x.id === p.id);
+        if (!antes || (antes.canilId !== p.canilId && !cupoLibre(p.canilId, p.id))) return false;
+        setP(perros.map((x) => (x.id === p.id ? p : x)), [(c) => c.from('perros').update(M.filaPerro(p)).eq('id', p.id)]);
+        return true;
+      },
+      eliminarPerro: (id) => {
+        // En Supabase los registros se borran en cascada; localmente se limpian a mano.
+        setP(perros.filter((x) => x.id !== id), [(c) => c.from('perros').delete().eq('id', id)]);
+        setE(evaluaciones.filter((x) => x.perroId !== id), []);
+        setB(bitacora.filter((x) => x.perroId !== id), []);
+        setD(dobles.filter((x) => x.perroId !== id), []);
+        setV(vets.filter((x) => x.perroId !== id), []);
+      },
+      esDiaLaboral,
+      estadoDia: (perro, fecha) => {
+        if (!esDiaLaboral(fecha)) return 'descanso';
+        const guardado = asistencia[perro.id]?.[fecha];
+        if (guardado) return guardado;
+        if (perro.estado === 'veterinaria') return 'veterinaria';
+        if (perro.estado === 'servicio') return 'servicio';
+        if (perro.estado === 'comision') return 'comision';
+        return 'trabaja';
+      },
+      setEstadoDia: (perroId, fecha, estado) => {
+        if (!esDiaLaboral(fecha)) return;
+        const next = { ...asistencia, [perroId]: { ...asistencia[perroId], [fecha]: estado } };
+        setAsistencia(next);
+        persistir(K.asistencia, next, [(c) => c.from('asistencia').upsert({ perro_id: perroId, fecha, estado })]);
+      },
+      evaluacionesDe: (id) => evPorPerro.get(id) ?? [],
+      evaluacion: (id) => evaluaciones.find((e) => e.id === id),
+      guardarEvaluacion: (ev) => {
+        const fila = { ...ev, id: ev.id ?? nuevoId('ev') } as Evaluacion;
+        const existe = evaluaciones.some((e) => e.id === fila.id);
+        setE(existe ? evaluaciones.map((e) => (e.id === fila.id ? fila : e)) : [...evaluaciones, fila], [(c) => c.from('evaluaciones').upsert(M.filaEvaluacion(fila))]);
+      },
+      eliminarEvaluacion: (id) => setE(evaluaciones.filter((e) => e.id !== id), [(c) => c.from('evaluaciones').delete().eq('id', id)]),
+      bitacoraDe: (id) => bitPorPerro.get(id) ?? [],
+      entradaBitacora: (id) => bitacora.find((e) => e.id === id),
+      guardarBitacora: (e) => {
+        // Un registro por perro y día: si ya hay otro en esa fecha, se reemplaza.
+        const fila = { ...e, id: e.id ?? nuevoId('bit') } as EntradaBitacora;
+        const resto = bitacora.filter((x) => x.id !== fila.id && !(x.perroId === fila.perroId && x.fecha === fila.fecha));
+        setB([...resto, fila], [
+          (c) => c.from('bitacora').delete().eq('perro_id', fila.perroId).eq('fecha', fila.fecha).neq('id', fila.id),
+          (c) => c.from('bitacora').upsert(M.filaBitacora(fila)),
+        ]);
+      },
+      eliminarBitacora: (id) => setB(bitacora.filter((x) => x.id !== id), [(c) => c.from('bitacora').delete().eq('id', id)]),
+      dobleCiegoDe: (id) => dobles.filter((d) => d.perroId === id).sort((a, b) => (a.fecha < b.fecha ? 1 : -1)),
+      dobleCiego: (id) => dobles.find((d) => d.id === id),
+      guardarDobleCiego: (d) => {
+        const fila = { ...d, id: d.id ?? nuevoId('dc') } as DobleCiego;
+        const existe = dobles.some((x) => x.id === fila.id);
+        setD(existe ? dobles.map((x) => (x.id === fila.id ? fila : x)) : [...dobles, fila], [(c) => c.from('doble_ciego').upsert(M.filaDobleCiego(fila))]);
+      },
+      eliminarDobleCiego: (id) => setD(dobles.filter((x) => x.id !== id), [(c) => c.from('doble_ciego').delete().eq('id', id)]),
+      vetDe: (id) => vetPorPerro.get(id) ?? [],
+      registroVet: (id) => vets.find((x) => x.id === id),
+      guardarVet: (r) => {
+        const fila = { ...r, id: r.id ?? nuevoId('vet') } as RegistroVet;
+        const existe = vets.some((x) => x.id === fila.id);
+        setV(existe ? vets.map((x) => (x.id === fila.id ? fila : x)) : [...vets, fila], [(c) => c.from('control_vet').upsert(M.filaVet(fila))]);
+      },
+      eliminarVet: (id) => setV(vets.filter((x) => x.id !== id), [(c) => c.from('control_vet').delete().eq('id', id)]),
+    };
+  }, [perros, asistencia, evaluaciones, bitacora, dobles, vets, cargando, error, persistir, recargar]);
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+export function useStore() {
+  const v = useContext(Ctx);
+  if (!v) throw new Error('useStore fuera de StoreProvider');
+  return v;
+}
