@@ -5,10 +5,10 @@
   "outputDirectory": "dist",
   "cleanUrls": true,
   "rewrites": [
-    { "source": "/perro/:id", "destination": "/perro/%5Bid%5D.html" },
-    { "source": "/evaluar/:id", "destination": "/evaluar/%5Bid%5D.html" },
-    { "source": "/bitacora/:id", "destination": "/bitacora/%5Bid%5D.html" },
-    { "source": "/doble-ciego/:id", "destination": "/doble-ciego/%5Bid%5D.html" }
+    { "source": "/perro/:id", "destination": "/perro/%5Bid%5D" },
+    { "source": "/evaluar/:id", "destination": "/evaluar/%5Bid%5D" },
+    { "source": "/bitacora/:id", "destination": "/bitacora/%5Bid%5D" },
+    { "source": "/doble-ciego/:id", "destination": "/doble-ciego/%5Bid%5D" }
   ],
   "headers": [
     {
