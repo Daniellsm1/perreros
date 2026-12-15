@@ -5,8 +5,9 @@ import { CANILES, PERROS } from '@/data/mock';
 import { bitacoraDemo, evaluacionesDemo, vetDemo } from '@/data/demo';
 import type { DobleCiego } from '@/data/dobleCiego';
 import type { Evaluacion } from '@/data/plantillas';
+import { normalizarOrden, type OrdenTrabajo } from '@/data/trabajo';
 import type { Canil, EntradaBitacora, EstadoDia, Perro, RegistroVet } from '@/data/types';
-import { deIso, iso } from '@/lib/fechas';
+import { deIso, hoyIso, iso } from '@/lib/fechas';
 import * as M from '@/lib/mapeo';
 import { MODO_DEMO, sb } from '@/lib/supabase';
 
@@ -23,11 +24,14 @@ const K = {
   bitacora: 'perreros:bitacora:v1',
   dobles: 'perreros:dobleciego:v1',
   vets: 'perreros:vet:v1',
+  ordenes: 'perreros:ordenes:v1',
 };
 
 // Asistencia: perroId → fecha → estado (solo lunes a jueves; vie–dom es descanso fijo).
 type Asistencia = Record<string, Record<string, EstadoDia>>;
 type Op = (c: SupabaseClient) => PromiseLike<{ error: { message: string } | null }>;
+// Orden de trabajo: fecha → orden (uno por día).
+type Ordenes = Record<string, OrdenTrabajo>;
 
 interface StoreCtx {
   cargando: boolean;
@@ -65,6 +69,14 @@ interface StoreCtx {
   registroVet: (id: string) => RegistroVet | undefined;
   guardarVet: (r: Omit<RegistroVet, 'id'> & { id?: string }) => void;
   eliminarVet: (id: string) => void;
+  /** Orden de trabajo de una fecha (en Supabase solo se carga el de hoy). */
+  ordenDe: (fecha: string) => OrdenTrabajo | undefined;
+  /** Guarda el orden del día; devuelve false si ya había uno (queda fijo). */
+  guardarOrden: (o: OrdenTrabajo) => boolean;
+  borrarOrden: (fecha: string) => void;
+  recargarOrden: () => Promise<void>;
+  /** Con Supabase pero sin la tabla `orden_trabajo` (migración sin aplicar): el orden se guarda solo en el dispositivo. */
+  ordenSoloLocal: boolean;
 }
 
 const Ctx = createContext<StoreCtx | null>(null);
@@ -100,6 +112,8 @@ function normalizar(p: Perro): Perro {
 
 function traducir(msg: string) {
   if (/row-level security|permission denied/i.test(msg)) return 'No tienes permiso para hacer este cambio.';
+  if (/schema cache/i.test(msg)) return 'La base de datos no está al día: falta aplicar en Supabase la última versión de la migración «orden_trabajo».';
+  if (/duplicate key|orden_trabajo_pkey/i.test(msg)) return 'Ya hay un orden de trabajo para hoy: se cargó el existente.';
   if (/Failed to fetch|Network|fetch/i.test(msg)) return 'Sin conexión con el servidor: el cambio no se guardó.';
   return msg; // los mensajes de la base (cupo, especialidad) ya están en español
 }
@@ -111,10 +125,35 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [bitacora, setBitacora] = useState<EntradaBitacora[]>(() => (MODO_DEMO ? bitacoraDemo(PERROS) : []));
   const [dobles, setDobles] = useState<DobleCiego[]>([]);
   const [vets, setVets] = useState<RegistroVet[]>(() => (MODO_DEMO ? vetDemo(PERROS) : []));
+  const [ordenes, setOrdenes] = useState<Ordenes>({});
+  const [ordenSoloLocal, setOrdenSoloLocal] = useState(false);
   const [cargando, setCargando] = useState(!MODO_DEMO);
   const [error, setError] = useState<string | null>(null);
 
+  // Se carga aparte para que una base sin la tabla nueva no rompa el resto de la app.
+  const recargarOrden = useCallback(async () => {
+    const local = async () => {
+      const x = await AsyncStorage.getItem(K.ordenes).catch(() => null);
+      const guardadas: Ordenes = x ? JSON.parse(x) : {};
+      setOrdenes(Object.fromEntries(Object.entries(guardadas).map(([f, o]) => [f, normalizarOrden(o)])));
+    };
+    const c = sb();
+    if (MODO_DEMO || !c) return local();
+    const { data, error: e } = await c.from('orden_trabajo').select('*').eq('fecha', hoyIso());
+    if (e) {
+      if (/PGRST205|42P01|Could not find the table|does not exist/i.test(`${(e as { code?: string }).code ?? ''} ${e.message}`)) {
+        setOrdenSoloLocal(true);
+        return local();
+      }
+      setError(traducir(e.message));
+      return;
+    }
+    setOrdenSoloLocal(false);
+    setOrdenes(Object.fromEntries((data ?? []).map((f) => [f.fecha as string, M.ordenDe(f)])));
+  }, []);
+
   const recargar = useCallback(async () => {
+    recargarOrden();
     const c = sb();
     if (MODO_DEMO) {
       const filas = await AsyncStorage.multiGet(Object.values(K)).catch(() => []);
@@ -145,7 +184,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     if (d.data) setDobles(d.data.map(M.dobleCiegoDe));
     if (v.data) setVets(v.data.map(M.vetDe));
     setCargando(false);
-  }, []);
+  }, [recargarOrden]);
 
   useEffect(() => {
     recargar();
@@ -190,6 +229,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
     const setB = (next: EntradaBitacora[], ops: Op[]) => (setBitacora(next), persistir(K.bitacora, next, ops));
     const setD = (next: DobleCiego[], ops: Op[]) => (setDobles(next), persistir(K.dobles, next, ops));
     const setV = (next: RegistroVet[], ops: Op[]) => (setVets(next), persistir(K.vets, next, ops));
+    const setO = (next: Ordenes, ops: Op[]) => {
+      setOrdenes(next);
+      if (ordenSoloLocal) AsyncStorage.setItem(K.ordenes, JSON.stringify(next)).catch(() => {});
+      else persistir(K.ordenes, next, ops);
+    };
 
     return {
       cargando,
@@ -274,8 +318,20 @@ export function StoreProvider({ children }: PropsWithChildren) {
         setV(existe ? vets.map((x) => (x.id === fila.id ? fila : x)) : [...vets, fila], [(c) => c.from('control_vet').upsert(M.filaVet(fila))]);
       },
       eliminarVet: (id) => setV(vets.filter((x) => x.id !== id), [(c) => c.from('control_vet').delete().eq('id', id)]),
+      ordenDe: (fecha) => ordenes[fecha],
+      guardarOrden: (o) => {
+        if (ordenes[o.fecha]) return false;
+        setO({ ...ordenes, [o.fecha]: o }, [(c) => c.from('orden_trabajo').insert(M.filaOrden(o))]);
+        return true;
+      },
+      borrarOrden: (fecha) => {
+        const { [fecha]: _, ...resto } = ordenes;
+        setO(resto, [(c) => c.from('orden_trabajo').delete().eq('fecha', fecha)]);
+      },
+      recargarOrden,
+      ordenSoloLocal,
     };
-  }, [perros, asistencia, evaluaciones, bitacora, dobles, vets, cargando, error, persistir, recargar]);
+  }, [perros, asistencia, evaluaciones, bitacora, dobles, vets, ordenes, ordenSoloLocal, cargando, error, persistir, recargar, recargarOrden]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

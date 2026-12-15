@@ -55,9 +55,10 @@ interface Props {
   caniles: number;
   activo: BloqueId;
   onTab: (b: BloqueId) => void;
+  onTrabajo: () => void; // abre el orden de trabajo del día
 }
 
-export function Hero({ total, disponibles, caniles, activo, onTab }: Props) {
+export function Hero({ total, disponibles, caniles, activo, onTab, onTrabajo }: Props) {
   const { width } = useWindowDimensions();
   const titulo = useScramble('K-9');
   const size = Math.min(168, Math.max(60, width * 0.12));
@@ -111,10 +112,14 @@ export function Hero({ total, disponibles, caniles, activo, onTab }: Props) {
         <Stat n={disponibles} t="disponibles" />
       </Animated.View>
 
-      <Animated.View entering={enter(5)} accessibilityRole="tablist" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 32 }}>
-        {(['A', 'B', 'C'] as const).map((b) => (
-          <Btn key={b} variant="tab" active={activo === b} label={`Bloque ${b}`} onPress={() => onTab(b)} />
-        ))}
+      <Animated.View entering={enter(5)} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 32 }}>
+        <View accessibilityRole="tablist" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {(['A', 'B', 'C'] as const).map((b) => (
+            <Btn key={b} variant="tab" active={activo === b} label={`Bloque ${b}`} onPress={() => onTab(b)} />
+          ))}
+        </View>
+        {/* Orden de trabajo del día (pantalla /trabajo) */}
+        <Btn label="Trabajo" accessibilityLabel="Trabajo: orden de trabajo del día" onPress={onTrabajo} />
       </Animated.View>
     </View>
   );

@@ -73,6 +73,7 @@ export default function Inicio() {
               disponibles={perros.filter((p) => p.estado === 'disponible').length}
               activo={activo}
               onTab={irA}
+              onTrabajo={() => router.push('/trabajo')}
             />
             <SearchFilters texto={texto} onTexto={setTexto} filtro={filtro} onFiltro={setFiltro} />
 

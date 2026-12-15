@@ -60,3 +60,11 @@ export function edadCorta(fechaNac: string, hoy = hoyIso()) {
   const e = edadDe(fechaNac, hoy);
   return /año/.test(e) ? e.replace(/ \d+ mes(es)?$/, '') : e;
 }
+
+const DIAS_LARGOS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const MESES_LARGOS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+/** "Martes 15 de diciembre de 2026" */
+export function larga(s: string) {
+  const d = deIso(s);
+  return `${DIAS_LARGOS[d.getDay()]} ${d.getDate()} de ${MESES_LARGOS[d.getMonth()]} de ${d.getFullYear()}`;
+}

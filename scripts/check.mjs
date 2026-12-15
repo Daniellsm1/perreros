@@ -432,6 +432,67 @@ async function revisarEtapa6(nombre, viewport, opts = {}) {
   await ctx.close();
 }
 
+// Orden de trabajo: el admin sortea grupos de 4 en la rueda; el usuario solo ve el listado; el admin lo borra.
+async function revisarTrabajo(nombre, viewport, opts = {}) {
+  const ctx = await browser.newContext({ viewport, ...opts });
+  const page = await ctx.newPage();
+  const err = (m) => errores.push(`[${nombre}-trabajo] ${m}`);
+  page.on('console', (m) => m.type() === 'error' && err(`console: ${m.text()}`));
+  page.on('pageerror', (e) => err(`pageerror: ${e.message}`));
+  const comoRol = async (rol) => {
+    await page.goto(base, { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'Cambiar rol de la sesión' }).click();
+    await page.getByRole('tab', { name: rol }).click();
+    await page.waitForTimeout(300);
+  };
+  await comoRol('Administrador');
+  await page.getByRole('button', { name: /^Trabajo/ }).click();
+  await page.waitForURL(/trabajo/).catch(() => err('el botón Trabajo no abrió la pantalla'));
+  await page.waitForTimeout(700);
+  if (!(await page.getByTestId('trabajo-fecha').count())) err('no se ve la fecha de hoy');
+  if (await page.getByText('Día de descanso').count()) {
+    await page.screenshot({ path: join(OUT, `${nombre}-e8-descanso.png`) });
+    console.log(`✔ Trabajo (hoy es día de descanso): ${OUT}\\${nombre}-e8-descanso.png`);
+    return ctx.close();
+  }
+  await page.screenshot({ path: join(OUT, `${nombre}-e8-1-rueda.png`) });
+  await page.getByRole('button', { name: 'Número siguiente' }).click();
+  await page.getByRole('checkbox', { name: 'Bloque B' }).click(); // A y B al mismo tiempo
+  await page.waitForTimeout(400);
+  if (!(await page.getByText(/^Bloques A y B:/).count())) err('no se pudieron marcar A y B juntos');
+  await page.screenshot({ path: join(OUT, `${nombre}-e8-1b-ayb.png`) });
+  const resumen = await page.getByText(/disponibles? hoy/).innerText();
+  const total = Number(resumen.match(/(\d+) caninos? disponibles?/)?.[1] ?? 0);
+  await page.getByRole('button', { name: 'Sortear' }).click();
+  await page.waitForTimeout(1000);
+  const grupos = await page.getByText(/^GRUPO \d+$/).count();
+  if (!grupos) err('no se generaron grupos');
+  if (grupos !== Math.ceil(total / 4)) err(`se esperaban ${Math.ceil(total / 4)} grupos de 4 para ${total} caninos y hay ${grupos}`);
+  if (await page.getByRole('button', { name: 'Sortear' }).count()) err('el orden no quedó fijo: sigue el botón Sortear');
+  if (!(await page.getByText(/^Canil A-/).count()) || !(await page.getByText(/^Canil B-/).count())) err('el orden no mezcla caninos de A y B');
+  if (await page.getByText(/^Canil C-/).count()) err('entraron caninos del bloque C sin marcarlo');
+  await page.screenshot({ path: join(OUT, `${nombre}-e8-2-orden.png`), fullPage: true });
+  await comoRol('Usuario');
+  await page.goto(`${base}trabajo`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(700);
+  if ((await page.getByText(/^GRUPO \d+$/).count()) !== grupos) err('el usuario no ve el mismo orden');
+  if (await page.getByRole('button', { name: 'Borrar orden del día' }).count()) err('el usuario puede borrar el orden');
+  await page.screenshot({ path: join(OUT, `${nombre}-e8-3-usuario.png`) });
+  await comoRol('Administrador');
+  await page.goto(`${base}trabajo`, { waitUntil: 'networkidle' });
+  await page.getByRole('button', { name: 'Borrar orden del día' }).click();
+  await page.getByRole('button', { name: 'Borrar orden', exact: true }).click();
+  await page.waitForTimeout(500);
+  if (!(await page.getByRole('button', { name: 'Sortear' }).count())) err('tras borrar no se puede sortear de nuevo');
+  await comoRol('Usuario');
+  await page.goto(`${base}trabajo`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(500);
+  if (!(await page.getByText('Aún no hay orden de trabajo para hoy').count())) err('el usuario no ve el aviso sin orden');
+  await page.screenshot({ path: join(OUT, `${nombre}-e8-4-sin-orden.png`) });
+  console.log(`✔ Trabajo: ${OUT}\\${nombre}-e8-*.png (${total} caninos → ${grupos} grupos de 4, bloques A y B)`);
+  await ctx.close();
+}
+
 try {
   await revisar('desktop', { width: 1440, height: 900 });
   await revisar('mobile', { width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
@@ -447,6 +508,8 @@ try {
   await revisarCambios('mobile', { width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   await revisarEtapa6('desktop', { width: 1440, height: 900 });
   await revisarEtapa6('mobile', { width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  await revisarTrabajo('desktop', { width: 1440, height: 900 });
+  await revisarTrabajo('mobile', { width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
 } finally {
   await browser.close();
   server.close();
