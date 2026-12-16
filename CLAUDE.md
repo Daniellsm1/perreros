@@ -60,6 +60,9 @@ app/control-vet.tsx    control veterinario (?perro=&registro=): fecha con 3 desp
                        > 39.5), vacunas, desparasitación, estado tras el control. El más reciente actualiza la ficha
 app/trabajo.tsx        orden de trabajo del día: fecha, bloques A/B/C (uno o varios; «Todos» marca los 3), RuedaCristal 1–4 y «Sortear» (solo admin);
                        uno por día, fijo (admin lo borra con confirmación); los demás roles solo ven el listado de hoy
+app/personal.tsx       personal (solo admin): 12 filas al inicio, «+» flotante hasta 50, nombre + estado (Select con
+                       «+ Nuevo estado»), ✕ por fila, «Guardar» (descarta filas vacías), aviso al salir sin guardar
+data/personal.ts       Persona, ESTADOS_BASE (DISPONIBLE, VACACIONES, AGREGADO, COMISIÓN, NO DISPONIBLE), normalizarEstado
 data/trabajo.ts        OrdenTrabajo, sortearGrupos (Fisher–Yates; el último grupo lleva los sobrantes), enBloque
 components/RuedaCristal.tsx  rueda selectora de cristal (arrastrar, tocar, ▲▼, rueda del mouse en web)
 app/reporte.tsx        reporte PDF (?perro=): vista previa en iframe (web) + «Imprimir / Guardar PDF» (todos los roles)
@@ -77,7 +80,7 @@ components/ui/Select.tsx  ÚNICA lista desplegable (Select + Campo) · component
 components/ui/Hoja.tsx ventana pequeña centrada · components/ui/Panel.tsx  Panel, Etiqueta, Barra, Vacio
 components/ui/Btn.tsx  ÚNICO botón: variantes primary | ghost | icon | tab, con hover y presionado
 components/TopBar.tsx  marca, selector de rol simulado, Instalar app (beforeinstallprompt)
-components/Hero.tsx    slot de imagen, "K-9" con efecto scramble, stats, pestañas de bloque + botón «Trabajo»
+components/Hero.tsx    slot de imagen, "K-9" con efecto scramble, stats, pestañas de bloque + «Personal» (solo admin) + «Trabajo»
 components/SearchFilters.tsx  buscador + chips de estado
 components/BlockSection.tsx   encabezado de bloque + grupos (delantera/trasera; C lista única)
 components/Masonry.tsx columnas 5/4/3/2/1 (>1200/>960/>720/>480/resto), reparte a la columna más baja
@@ -162,6 +165,8 @@ Hoy la sesión es **simulada** (selector "Rol: …" en la barra superior). Con S
 - `orden_trabajo` (fecha PK, bloques text[] ⊂ {A,B,C}, tamano 1–4, grupos jsonb de ids, creado_por, creado_en) —
   `20261215000000_orden_trabajo.sql`: leen todos; insert/delete solo `rol_actual() = 'admin'`; sin update (queda fijo).
   Si la tabla no existe la app guarda el orden solo en el dispositivo y avisa al admin.
+- `personal` (id, nombre, estado texto, orden) y `estados_personal` (nombre PK: estados creados por el admin) —
+  `20261216000000_personal.sql`: las 4 operaciones solo `rol_actual() = 'admin'`. Sin tablas = solo en el dispositivo.
 - Todo registro tiene FK a perros `on delete cascade` e índice en perro_id. El plan 2027 sigue en `data/plan.ts`.
 RLS: lectura para `authenticated`; insert/update/delete solo si `private.puede_editar()` (security definer,
 `search_path=''`, rol admin|veterinario). Perfiles: cada uno ve el suyo; el admin ve todos y cambia roles. `anon` sin acceso.
@@ -237,7 +242,8 @@ El promedio por explosivo («Detección de TNT») entra en fortalezas/debilidade
 | 6 | Gráfica de progreso y radar + exportar a PDF (web `window.print`; nativo `expo-print`) | ✅ hecha |
 | 7 | Supabase: esquema, RLS, auth, login, store con Supabase + modo demo de respaldo | ✅ proyecto `oceoyeqlvaarqingsugm` con esquema + seed; `.env` creado |
 | 8 | PWA final (íconos, offline) y despliegue | ✅ íconos + Vercel (`perreros.vercel.app`); offline básico (sw.js) |
-| 9 | Orden de trabajo del día («Trabajo»): sorteo aleatorio de disponibles en grupos de 1–4 | 🚧 rama `desarrollo` |
+| 9 | Orden de trabajo del día («Trabajo»): sorteo aleatorio de disponibles en grupos de 1–4 | ✅ en main |
+| 10 | Personal de la unidad (solo admin): nombres + estado; luego se conectará con «Trabajo» | 🚧 rama `desarrollo` |
 
 ## Commits
 - **Solo cuando el usuario lo pida explícitamente.**
@@ -296,3 +302,5 @@ El promedio por explosivo («Detección de TNT») entra en fortalezas/debilidade
 - 2026-12-15: Rama `desarrollo` para probar en local antes de unir a `main` (main = producción en Vercel).
   «Trabajo»: disponibles = estado Disponible y `estadoDia(hoy) === 'trabaja'`; un orden por día; vie–dom «Día de descanso».
   `npm run check` lo recorre (admin marca A y B y sortea grupos de 4, usuario lo ve sin poder borrar, admin borra) → `checks/*-e8-*.png`.
+- 2026-12-16: «Personal»: el estado se mantiene hasta cambiarlo (no es por día); estados nuevos en mayúsculas, se borran
+  solo si nadie los usa; los 5 de fábrica no. Aún no se conecta con «Trabajo». Check → `checks/*-e9-*.png`.

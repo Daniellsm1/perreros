@@ -34,6 +34,7 @@ const PANTALLAS = [
   ['control-vet', 'control-vet?perro=p003'],
   ['reporte', 'reporte?perro=p003'],
   ['trabajo', 'trabajo'],
+  ['personal', 'personal'],
 ];
 
 // En la página: desbordes de documento, filas con scroll horizontal y textos que salen de la pantalla.

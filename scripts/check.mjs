@@ -493,6 +493,65 @@ async function revisarTrabajo(nombre, viewport, opts = {}) {
   await ctx.close();
 }
 
+// Personal: solo el admin ve el botón; 12 filas, estados (incluido uno nuevo), «+» hasta 50, guardar y recargar.
+async function revisarPersonal(nombre, viewport, opts = {}) {
+  const ctx = await browser.newContext({ viewport, ...opts });
+  const page = await ctx.newPage();
+  const err = (m) => errores.push(`[${nombre}-personal] ${m}`);
+  page.on('console', (m) => m.type() === 'error' && err(`console: ${m.text()}`));
+  page.on('pageerror', (e) => err(`pageerror: ${e.message}`));
+  const comoRol = async (rol) => {
+    await page.goto(base, { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'Cambiar rol de la sesión' }).click();
+    await page.getByRole('tab', { name: rol }).click();
+    await page.waitForTimeout(300);
+  };
+  const filas = () => page.getByRole('textbox', { name: /^Nombre \d+$/ }).count();
+  await comoRol('Usuario');
+  if (await page.getByRole('button', { name: 'Personal de la unidad' }).count()) err('el usuario ve el botón Personal');
+  await page.goto(`${base}personal`, { waitUntil: 'networkidle' });
+  if (!(await page.getByText('Solo el administrador puede ver el personal').count())) err('el usuario puede abrir /personal');
+  await comoRol('Administrador');
+  await page.getByRole('button', { name: 'Personal de la unidad' }).click();
+  await page.waitForURL(/personal/).catch(() => err('el botón Personal no abrió la pantalla'));
+  await page.waitForTimeout(600);
+  if ((await filas()) !== 12) err(`se esperaban 12 filas al inicio y hay ${await filas()}`);
+  const nombres = ['Sgto. Pérez', 'Cabo Gómez', 'Ana Ruiz'];
+  for (let i = 0; i < nombres.length; i++) await page.getByRole('textbox', { name: `Nombre ${i + 1}`, exact: true }).fill(nombres[i]);
+  await page.getByRole('button', { name: /^Estado 2:/ }).click();
+  await page.getByRole('menuitem', { name: 'VACACIONES' }).click();
+  await page.waitForTimeout(500); // la lista anterior se cierra con animación
+  await page.getByRole('button', { name: /^Estado 3:/ }).click();
+  await page.getByRole('menuitem', { name: '+ Nuevo estado' }).click();
+  await page.getByRole('textbox', { name: 'Nombre del nuevo estado' }).fill('capacitación');
+  await page.getByRole('button', { name: 'Agregar estado' }).click();
+  await page.waitForTimeout(300);
+  if (!(await page.getByRole('button', { name: 'Estado 3: CAPACITACIÓN' }).count())) err('el estado nuevo no quedó asignado');
+  await page.getByRole('button', { name: 'Agregar persona' }).click();
+  await page.waitForTimeout(300);
+  if ((await filas()) !== 13) err('el botón «+» no agregó una fila');
+  await page.evaluate(() => document.querySelectorAll('div').forEach((d) => { if (d.scrollTop > 0) d.scrollTop = 0; }));
+  await page.screenshot({ path: join(OUT, `${nombre}-e9-1-personal.png`) });
+  await page.getByRole('button', { name: 'Guardar' }).click();
+  await page.waitForTimeout(400);
+  await page.goto(`${base}personal`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(600);
+  if ((await page.getByRole('textbox', { name: 'Nombre 1', exact: true }).inputValue()) !== nombres[0]) err('no se guardó el nombre');
+  if (!(await page.getByRole('button', { name: 'Estado 2: VACACIONES' }).count())) err('no se guardó el estado');
+  if ((await filas()) !== 12) err('tras guardar, deberían verse 3 personas + 9 filas vacías');
+  await page.screenshot({ path: join(OUT, `${nombre}-e9-2-guardado.png`) });
+  await page.getByRole('textbox', { name: 'Nombre 4', exact: true }).fill('Sin guardar');
+  await page.getByRole('button', { name: '← Volver' }).click();
+  if (!(await page.getByText('¿Salir sin guardar?').count())) err('no avisa al salir con cambios');
+  await page.getByRole('button', { name: 'Seguir editando' }).click();
+  for (let i = 0; i < 45 && (await page.getByRole('button', { name: 'Agregar persona' }).count()); i++) await page.getByRole('button', { name: 'Agregar persona' }).click();
+  if ((await filas()) !== 50) err(`el máximo debería ser 50 filas y hay ${await filas()}`);
+  if (!(await page.getByRole('button', { name: 'Máximo 50 personas' }).count())) err('el «+» no se desactiva en 50');
+  await page.screenshot({ path: join(OUT, `${nombre}-e9-3-maximo.png`) });
+  console.log(`✔ Personal: ${OUT}\\${nombre}-e9-*.png`);
+  await ctx.close();
+}
+
 try {
   await revisar('desktop', { width: 1440, height: 900 });
   await revisar('mobile', { width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
@@ -510,6 +569,8 @@ try {
   await revisarEtapa6('mobile', { width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   await revisarTrabajo('desktop', { width: 1440, height: 900 });
   await revisarTrabajo('mobile', { width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  await revisarPersonal('desktop', { width: 1440, height: 900 });
+  await revisarPersonal('mobile', { width: 390, height: 844 }, { isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
 } finally {
   await browser.close();
   server.close();

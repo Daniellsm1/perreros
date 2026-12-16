@@ -20,7 +20,7 @@ const MAX_W = 1680;
 export default function Inicio() {
   const { width } = useWindowDimensions();
   const { caniles, perros, perrosDe } = useStore();
-  const { puedeEditar } = useRol();
+  const { puedeEditar, rol } = useRol();
   const [texto, setTexto] = useState('');
   const [filtro, setFiltro] = useState<Filtro>('todos');
   const [activo, setActivo] = useState<BloqueId>('A');
@@ -74,6 +74,7 @@ export default function Inicio() {
               activo={activo}
               onTab={irA}
               onTrabajo={() => router.push('/trabajo')}
+              onPersonal={rol === 'admin' ? () => router.push('/personal') : undefined}
             />
             <SearchFilters texto={texto} onTexto={setTexto} filtro={filtro} onFiltro={setFiltro} />
 

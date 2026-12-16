@@ -4,6 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { CANILES, PERROS } from '@/data/mock';
 import { bitacoraDemo, evaluacionesDemo, vetDemo } from '@/data/demo';
 import type { DobleCiego } from '@/data/dobleCiego';
+import type { Persona } from '@/data/personal';
 import type { Evaluacion } from '@/data/plantillas';
 import { normalizarOrden, type OrdenTrabajo } from '@/data/trabajo';
 import type { Canil, EntradaBitacora, EstadoDia, Perro, RegistroVet } from '@/data/types';
@@ -25,6 +26,7 @@ const K = {
   dobles: 'perreros:dobleciego:v1',
   vets: 'perreros:vet:v1',
   ordenes: 'perreros:ordenes:v1',
+  personal: 'perreros:personal:v1',
 };
 
 // Asistencia: perroId → fecha → estado (solo lunes a jueves; vie–dom es descanso fijo).
@@ -77,6 +79,14 @@ interface StoreCtx {
   recargarOrden: () => Promise<void>;
   /** Con Supabase pero sin la tabla `orden_trabajo` (migración sin aplicar): el orden se guarda solo en el dispositivo. */
   ordenSoloLocal: boolean;
+  /** Personal de la unidad, en orden (en Supabase solo lo lee el admin). */
+  personal: Persona[];
+  /** Estados de personal creados por el admin (además de los 5 de fábrica). */
+  estadosPersonal: string[];
+  /** Reemplaza toda la lista de personal y los estados extra. */
+  guardarPersonal: (lista: Persona[], estados: string[]) => void;
+  recargarPersonal: () => Promise<void>;
+  personalSoloLocal: boolean;
 }
 
 const Ctx = createContext<StoreCtx | null>(null);
@@ -87,7 +97,7 @@ const esDiaLaboral = (fecha: string) => {
 };
 
 // Ids de texto generados en el cliente (p. ej. «n…» para caninos nuevos): únicos y legibles en la URL.
-const nuevoId = (prefijo: string) => `${prefijo}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+export const nuevoId = (prefijo: string) => `${prefijo}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
 function porPerro<T extends { perroId: string }>(lista: T[], orden: (a: T, b: T) => number) {
   const m = new Map<string, T[]>();
@@ -110,6 +120,9 @@ function normalizar(p: Perro): Perro {
   return { ...p, estado, fechaNac };
 }
 
+// Tabla nueva sin crear en Supabase (migración sin aplicar): la función se guarda solo en el dispositivo.
+const tablaFaltante = (e: { code?: string; message: string }) => /PGRST205|42P01|Could not find the table|does not exist/i.test(`${e.code ?? ''} ${e.message}`);
+
 function traducir(msg: string) {
   if (/row-level security|permission denied/i.test(msg)) return 'No tienes permiso para hacer este cambio.';
   if (/schema cache/i.test(msg)) return 'La base de datos no está al día: falta aplicar en Supabase la última versión de la migración «orden_trabajo».';
@@ -127,6 +140,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [vets, setVets] = useState<RegistroVet[]>(() => (MODO_DEMO ? vetDemo(PERROS) : []));
   const [ordenes, setOrdenes] = useState<Ordenes>({});
   const [ordenSoloLocal, setOrdenSoloLocal] = useState(false);
+  const [personal, setPersonal] = useState<Persona[]>([]);
+  const [estadosPersonal, setEstadosPersonal] = useState<string[]>([]);
+  const [personalSoloLocal, setPersonalSoloLocal] = useState(false);
   const [cargando, setCargando] = useState(!MODO_DEMO);
   const [error, setError] = useState<string | null>(null);
 
@@ -141,7 +157,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     if (MODO_DEMO || !c) return local();
     const { data, error: e } = await c.from('orden_trabajo').select('*').eq('fecha', hoyIso());
     if (e) {
-      if (/PGRST205|42P01|Could not find the table|does not exist/i.test(`${(e as { code?: string }).code ?? ''} ${e.message}`)) {
+      if (tablaFaltante(e)) {
         setOrdenSoloLocal(true);
         return local();
       }
@@ -152,8 +168,33 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setOrdenes(Object.fromEntries((data ?? []).map((f) => [f.fecha as string, M.ordenDe(f)])));
   }, []);
 
+  const recargarPersonal = useCallback(async () => {
+    const local = async () => {
+      const x = await AsyncStorage.getItem(K.personal).catch(() => null);
+      const v = x ? (JSON.parse(x) as { lista: Persona[]; estados: string[] }) : { lista: [], estados: [] };
+      setPersonal(v.lista ?? []);
+      setEstadosPersonal(v.estados ?? []);
+    };
+    const c = sb();
+    if (MODO_DEMO || !c) return local();
+    const [p, e] = await Promise.all([c.from('personal').select('*').order('orden'), c.from('estados_personal').select('nombre').order('nombre')]);
+    const fallo = p.error ?? e.error;
+    if (fallo) {
+      if (tablaFaltante(fallo)) {
+        setPersonalSoloLocal(true);
+        return local();
+      }
+      setError(traducir(fallo.message));
+      return;
+    }
+    setPersonalSoloLocal(false);
+    setPersonal((p.data ?? []).map(M.personaDe));
+    setEstadosPersonal((e.data ?? []).map((f) => f.nombre as string));
+  }, []);
+
   const recargar = useCallback(async () => {
     recargarOrden();
+    recargarPersonal();
     const c = sb();
     if (MODO_DEMO) {
       const filas = await AsyncStorage.multiGet(Object.values(K)).catch(() => []);
@@ -184,7 +225,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     if (d.data) setDobles(d.data.map(M.dobleCiegoDe));
     if (v.data) setVets(v.data.map(M.vetDe));
     setCargando(false);
-  }, [recargarOrden]);
+  }, [recargarOrden, recargarPersonal]);
 
   useEffect(() => {
     recargar();
@@ -330,8 +371,29 @@ export function StoreProvider({ children }: PropsWithChildren) {
       },
       recargarOrden,
       ordenSoloLocal,
+      personal,
+      estadosPersonal,
+      guardarPersonal: (lista, estados) => {
+        setPersonal(lista);
+        setEstadosPersonal(estados);
+        const valor = { lista, estados };
+        if (personalSoloLocal) {
+          AsyncStorage.setItem(K.personal, JSON.stringify(valor)).catch(() => {});
+          return;
+        }
+        const idsQuitados = personal.map((x) => x.id).filter((id) => !lista.some((x) => x.id === id));
+        const estadosQuitados = estadosPersonal.filter((e) => !estados.includes(e));
+        const ops: Op[] = [];
+        if (estadosQuitados.length) ops.push((c) => c.from('estados_personal').delete().in('nombre', estadosQuitados));
+        if (estados.length) ops.push((c) => c.from('estados_personal').upsert(estados.map((nombre) => ({ nombre }))));
+        if (idsQuitados.length) ops.push((c) => c.from('personal').delete().in('id', idsQuitados));
+        if (lista.length) ops.push((c) => c.from('personal').upsert(lista.map(M.filaPersona)));
+        persistir(K.personal, valor, ops);
+      },
+      recargarPersonal,
+      personalSoloLocal,
     };
-  }, [perros, asistencia, evaluaciones, bitacora, dobles, vets, ordenes, ordenSoloLocal, cargando, error, persistir, recargar, recargarOrden]);
+  }, [perros, asistencia, evaluaciones, bitacora, dobles, vets, ordenes, ordenSoloLocal, personal, estadosPersonal, personalSoloLocal, cargando, error, persistir, recargar, recargarOrden, recargarPersonal]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

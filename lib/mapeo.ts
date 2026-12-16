@@ -1,5 +1,6 @@
 // Conversión filas de Supabase (snake_case) ↔ tipos de la app.
 import type { DobleCiego } from '@/data/dobleCiego';
+import type { Persona } from '@/data/personal';
 import type { Evaluacion } from '@/data/plantillas';
 import type { OrdenTrabajo } from '@/data/trabajo';
 import type { EntradaBitacora, EstadoDia, Perro, RegistroVet } from '@/data/types';
@@ -69,3 +70,6 @@ export const ordenDe = (f: Fila): OrdenTrabajo => ({
 export const filaOrden = (o: OrdenTrabajo) => ({
   fecha: o.fecha, bloques: o.bloques, tamano: o.tamano, grupos: o.grupos, creado_por: o.creadoPor, creado_en: o.creadoEn,
 });
+
+export const personaDe = (f: Fila): Persona => ({ id: f.id as string, nombre: f.nombre as string, estado: f.estado as string });
+export const filaPersona = (p: Persona, orden: number) => ({ id: p.id, nombre: p.nombre, estado: p.estado, orden });

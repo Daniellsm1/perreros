@@ -56,9 +56,10 @@ interface Props {
   activo: BloqueId;
   onTab: (b: BloqueId) => void;
   onTrabajo: () => void; // abre el orden de trabajo del día
+  onPersonal?: () => void; // solo admin: lista de personal
 }
 
-export function Hero({ total, disponibles, caniles, activo, onTab, onTrabajo }: Props) {
+export function Hero({ total, disponibles, caniles, activo, onTab, onTrabajo, onPersonal }: Props) {
   const { width } = useWindowDimensions();
   const titulo = useScramble('K-9');
   const size = Math.min(168, Math.max(60, width * 0.12));
@@ -118,7 +119,8 @@ export function Hero({ total, disponibles, caniles, activo, onTab, onTrabajo }: 
             <Btn key={b} variant="tab" active={activo === b} label={`Bloque ${b}`} onPress={() => onTab(b)} />
           ))}
         </View>
-        {/* Orden de trabajo del día (pantalla /trabajo) */}
+        {/* Personal (solo admin) y orden de trabajo del día */}
+        {onPersonal && <Btn label="Personal" accessibilityLabel="Personal de la unidad" onPress={onPersonal} />}
         <Btn label="Trabajo" accessibilityLabel="Trabajo: orden de trabajo del día" onPress={onTrabajo} />
       </Animated.View>
     </View>
