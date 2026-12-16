@@ -432,7 +432,8 @@ async function revisarEtapa6(nombre, viewport, opts = {}) {
   await ctx.close();
 }
 
-// Orden de trabajo: el admin sortea grupos de 4 en la rueda; el usuario solo ve el listado; el admin lo borra.
+// Orden de trabajo: sin personal avisa; con 10 personas (8 DISPONIBLE) el admin sortea grupos de 4 → 4 · 4;
+// el usuario ve el mismo orden con nombres y sin poder borrarlo; el admin lo borra.
 async function revisarTrabajo(nombre, viewport, opts = {}) {
   const ctx = await browser.newContext({ viewport, ...opts });
   const page = await ctx.newPage();
@@ -455,28 +456,53 @@ async function revisarTrabajo(nombre, viewport, opts = {}) {
     console.log(`✔ Trabajo (hoy es día de descanso): ${OUT}\\${nombre}-e8-descanso.png`);
     return ctx.close();
   }
-  await page.screenshot({ path: join(OUT, `${nombre}-e8-1-rueda.png`) });
+  if (await page.getByRole('checkbox', { name: /^Bloque/ }).count()) err('todavía aparecen los botones de bloque');
+  if (!(await page.getByText('No hay personal disponible', { exact: false }).count())) err('sin personal no avisa');
+  await page.getByRole('button', { name: 'Ir a Personal' }).click();
+  await page.waitForURL(/personal/).catch(() => err('«Ir a Personal» no abrió Personal'));
+  await page.waitForTimeout(500);
+  const nombres = ['Sgto. Pérez', 'Cabo Gómez', 'Ana Ruiz', 'Luis Mora', 'Pedro Díaz', 'Marta Gil', 'Juan Vera', 'Rosa León', 'Iván Soto', 'Elena Paz'];
+  for (let i = 0; i < nombres.length; i++) await page.getByRole('textbox', { name: `Nombre ${i + 1}`, exact: true }).fill(nombres[i]);
+  for (const [n, estado] of [[9, 'VACACIONES'], [10, 'COMISIÓN']]) {
+    await page.getByRole('button', { name: new RegExp(`^Estado ${n}:`) }).click();
+    await page.getByRole('menuitem', { name: estado }).click();
+    await page.waitForTimeout(500);
+  }
+  await page.getByRole('button', { name: 'Guardar' }).click();
+  await page.waitForTimeout(300);
+  await page.goto(`${base}trabajo`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(600);
   await page.getByRole('button', { name: 'Número siguiente' }).click();
-  await page.getByRole('checkbox', { name: 'Bloque B' }).click(); // A y B al mismo tiempo
   await page.waitForTimeout(400);
-  if (!(await page.getByText(/^Bloques A y B:/).count())) err('no se pudieron marcar A y B juntos');
-  await page.screenshot({ path: join(OUT, `${nombre}-e8-1b-ayb.png`) });
-  const resumen = await page.getByText(/disponibles? hoy/).innerText();
-  const total = Number(resumen.match(/(\d+) caninos? disponibles?/)?.[1] ?? 0);
+  if (!(await page.getByText(/^8 personas disponibles hoy/).count())) err('no cuenta 8 personas DISPONIBLE');
+  await page.screenshot({ path: join(OUT, `${nombre}-e8-1-rueda.png`) });
   await page.getByRole('button', { name: 'Sortear' }).click();
   await page.waitForTimeout(1000);
   const grupos = await page.getByText(/^GRUPO \d+$/).count();
-  if (!grupos) err('no se generaron grupos');
-  if (grupos !== Math.ceil(total / 4)) err(`se esperaban ${Math.ceil(total / 4)} grupos de 4 para ${total} caninos y hay ${grupos}`);
+  if (grupos !== 2) err(`se esperaban 2 grupos de 4 para 8 personas y hay ${grupos}`);
   if (await page.getByRole('button', { name: 'Sortear' }).count()) err('el orden no quedó fijo: sigue el botón Sortear');
-  if (!(await page.getByText(/^Canil A-/).count()) || !(await page.getByText(/^Canil B-/).count())) err('el orden no mezcla caninos de A y B');
-  if (await page.getByText(/^Canil C-/).count()) err('entraron caninos del bloque C sin marcarlo');
+  if (await page.getByText('Iván Soto', { exact: true }).count()) err('entró al sorteo una persona en VACACIONES');
+  if (!(await page.getByText('Sgto. Pérez', { exact: true }).count())) err('falta una persona DISPONIBLE en el orden');
   await page.screenshot({ path: join(OUT, `${nombre}-e8-2-orden.png`), fullPage: true });
+  // Llamado de grupos (en modo demo avanza sin enviar avisos): grupo 1 → en turno; grupo 2 → en turno y el 1 ya pasó.
+  if (!(await page.getByText('Ningún grupo llamado todavía.').count())) err('no muestra el estado inicial del llamado');
+  await page.getByRole('button', { name: 'Llamar grupo 1' }).click();
+  await page.waitForTimeout(400);
+  if ((await page.getByText('EN TURNO', { exact: true }).count()) !== 1) err('al llamar el grupo 1 no queda resaltado «En turno»');
+  if (!(await page.getByText(/^En turno: Grupo 1 de 2/).count())) err('no indica «En turno: Grupo 1 de 2»');
+  await page.getByRole('button', { name: 'Llamar grupo 2' }).click();
+  await page.waitForTimeout(400);
+  if ((await page.getByText('YA PASÓ', { exact: true }).count()) !== 1) err('el grupo 1 no queda como «Ya pasó»');
+  if (!(await page.getByRole('button', { name: 'Todos los grupos llamados' }).count())) err('tras el último grupo el botón no queda en «Todos los grupos llamados»');
+  await page.screenshot({ path: join(OUT, `${nombre}-e8-2b-llamado.png`), fullPage: true });
   await comoRol('Usuario');
   await page.goto(`${base}trabajo`, { waitUntil: 'networkidle' });
   await page.waitForTimeout(700);
   if ((await page.getByText(/^GRUPO \d+$/).count()) !== grupos) err('el usuario no ve el mismo orden');
+  if (!(await page.getByText('Ana Ruiz', { exact: true }).count())) err('el usuario no ve los nombres');
   if (await page.getByRole('button', { name: 'Borrar orden del día' }).count()) err('el usuario puede borrar el orden');
+  if (await page.getByRole('button', { name: /^Llamar grupo/ }).count()) err('el usuario puede llamar grupos');
+  if (!(await page.getByText(/^En turno: Grupo 2 de 2/).count())) err('el usuario no ve el grupo en turno');
   await page.screenshot({ path: join(OUT, `${nombre}-e8-3-usuario.png`) });
   await comoRol('Administrador');
   await page.goto(`${base}trabajo`, { waitUntil: 'networkidle' });
@@ -489,7 +515,7 @@ async function revisarTrabajo(nombre, viewport, opts = {}) {
   await page.waitForTimeout(500);
   if (!(await page.getByText('Aún no hay orden de trabajo para hoy').count())) err('el usuario no ve el aviso sin orden');
   await page.screenshot({ path: join(OUT, `${nombre}-e8-4-sin-orden.png`) });
-  console.log(`✔ Trabajo: ${OUT}\\${nombre}-e8-*.png (${total} caninos → ${grupos} grupos de 4, bloques A y B)`);
+  console.log(`✔ Trabajo: ${OUT}\\${nombre}-e8-*.png (8 personas DISPONIBLE → ${grupos} grupos de 4, llamados 1 y 2)`);
   await ctx.close();
 }
 

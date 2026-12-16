@@ -64,11 +64,13 @@ export const asistenciaDe = (filas: Fila[]) => {
 };
 
 export const ordenDe = (f: Fila): OrdenTrabajo => ({
-  fecha: f.fecha as string, bloques: (f.bloques as OrdenTrabajo['bloques']) ?? [], tamano: Number(f.tamano) as OrdenTrabajo['tamano'],
+  fecha: f.fecha as string, tamano: Number(f.tamano) as OrdenTrabajo['tamano'],
   grupos: (f.grupos as string[][]) ?? [], creadoPor: (f.creado_por as string) ?? '', creadoEn: f.creado_en as string,
+  grupoLlamado: Number(f.grupo_llamado ?? 0), llamadoEn: (f.llamado_en as string) ?? undefined,
 });
+// grupo_llamado no se envía: lo pone la base (0) y solo lo cambia la función «llamar-grupo».
 export const filaOrden = (o: OrdenTrabajo) => ({
-  fecha: o.fecha, bloques: o.bloques, tamano: o.tamano, grupos: o.grupos, creado_por: o.creadoPor, creado_en: o.creadoEn,
+  fecha: o.fecha, tamano: o.tamano, grupos: o.grupos, creado_por: o.creadoPor, creado_en: o.creadoEn,
 });
 
 export const personaDe = (f: Fila): Persona => ({ id: f.id as string, nombre: f.nombre as string, estado: f.estado as string });

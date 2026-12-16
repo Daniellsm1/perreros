@@ -6,7 +6,7 @@ import { bitacoraDemo, evaluacionesDemo, vetDemo } from '@/data/demo';
 import type { DobleCiego } from '@/data/dobleCiego';
 import type { Persona } from '@/data/personal';
 import type { Evaluacion } from '@/data/plantillas';
-import { normalizarOrden, type OrdenTrabajo } from '@/data/trabajo';
+import type { OrdenTrabajo } from '@/data/trabajo';
 import type { Canil, EntradaBitacora, EstadoDia, Perro, RegistroVet } from '@/data/types';
 import { deIso, hoyIso, iso } from '@/lib/fechas';
 import * as M from '@/lib/mapeo';
@@ -77,6 +77,8 @@ interface StoreCtx {
   guardarOrden: (o: OrdenTrabajo) => boolean;
   borrarOrden: (fecha: string) => void;
   recargarOrden: () => Promise<void>;
+  /** Llama al siguiente grupo del orden de esa fecha: con Supabase lo hace la función «llamar-grupo» (envía los avisos). */
+  llamarGrupo: (fecha: string) => Promise<{ ok: boolean; mensaje: string }>;
   /** Con Supabase pero sin la tabla `orden_trabajo` (migración sin aplicar): el orden se guarda solo en el dispositivo. */
   ordenSoloLocal: boolean;
   /** Personal de la unidad, en orden (en Supabase solo lo lee el admin). */
@@ -150,8 +152,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const recargarOrden = useCallback(async () => {
     const local = async () => {
       const x = await AsyncStorage.getItem(K.ordenes).catch(() => null);
-      const guardadas: Ordenes = x ? JSON.parse(x) : {};
-      setOrdenes(Object.fromEntries(Object.entries(guardadas).map(([f, o]) => [f, normalizarOrden(o)])));
+      setOrdenes(x ? JSON.parse(x) : {});
     };
     const c = sb();
     if (MODO_DEMO || !c) return local();
@@ -370,6 +371,29 @@ export function StoreProvider({ children }: PropsWithChildren) {
         setO(resto, [(c) => c.from('orden_trabajo').delete().eq('fecha', fecha)]);
       },
       recargarOrden,
+      llamarGrupo: async (fecha) => {
+        const o = ordenes[fecha];
+        if (!o) return { ok: false, mensaje: 'No hay orden de trabajo para hoy.' };
+        const total = o.grupos.filter((g) => g.length).length;
+        const n = (o.grupoLlamado ?? 0) + 1;
+        if (n > total) return { ok: false, mensaje: 'Ya se llamaron todos los grupos de hoy.' };
+        const c = sb();
+        if (MODO_DEMO || ordenSoloLocal || !c) {
+          setO({ ...ordenes, [fecha]: { ...o, grupoLlamado: n, llamadoEn: new Date().toISOString() } }, []);
+          return { ok: true, mensaje: `Grupo ${n} en turno (sin avisos: ${MODO_DEMO ? 'modo demo' : 'falta la migración en Supabase'}).` };
+        }
+        const { data, error: e } = await c.functions.invoke('llamar-grupo', { body: { fecha } });
+        if (e) {
+          const ctx = (e as { context?: Response }).context;
+          const cuerpo = ctx && typeof ctx.json === 'function' ? await ctx.json().catch(() => null) : null;
+          await recargarOrden();
+          const falta = !ctx || ctx.status === 404;
+          return { ok: false, mensaje: cuerpo?.error ?? (falta ? 'Falta publicar la función «llamar-grupo» en Supabase.' : traducir(e.message)) };
+        }
+        const r = data as { grupo: number; enviados: number; dispositivos: number };
+        setOrdenes((x) => (x[fecha] ? { ...x, [fecha]: { ...x[fecha], grupoLlamado: r.grupo, llamadoEn: new Date().toISOString() } } : x));
+        return { ok: true, mensaje: `Grupo ${r.grupo} llamado · aviso enviado a ${r.enviados} de ${r.dispositivos} dispositivo${r.dispositivos === 1 ? '' : 's'}.` };
+      },
       ordenSoloLocal,
       personal,
       estadosPersonal,

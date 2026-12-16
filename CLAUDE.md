@@ -35,6 +35,8 @@ Expo cambia entre SDKs: ante dudas consultar `https://docs.expo.dev/versions/v54
 - `npm run typecheck` — `tsc --noEmit`.
 - `node scripts/auditar-movil.mjs [ancho]` — audita dist/ en celular (def. 390 px): desbordes, filas con scroll horizontal
   que ocultan elementos, cosas fuera del borde; capturas en `checks/movil/`. Correrlo también a 360.
+- `node scripts/probar-webpush.mjs` — prueba el cifrado Web Push de la función `llamar-grupo` (vector RFC 8291 + ida y vuelta).
+- `node scripts/vapid.mjs` — genera las claves VAPID (`.env.vapid.local`, ignorado) y agrega la pública a `.env`. No regenerar.
 - `npm run check` — exporta web, abre en Chrome invisible, guarda capturas en `checks/` y lista errores de consola
   (sale con código 1 si hay errores). `npm run check -- --skip-export` reutiliza `dist/`.
 
@@ -58,12 +60,16 @@ app/perro-editar.tsx   alta (?canil=A-01) / edición (?id=p001) de canino: datos
                        caniles de su especialidad con cupo) y baja (borra también todos sus registros)
 app/control-vet.tsx    control veterinario (?perro=&registro=): fecha con 3 desplegables, peso, temperatura (fiebre
                        > 39.5), vacunas, desparasitación, estado tras el control. El más reciente actualiza la ficha
-app/trabajo.tsx        orden de trabajo del día: fecha, bloques A/B/C (uno o varios; «Todos» marca los 3), RuedaCristal 1–4 y «Sortear» (solo admin);
-                       uno por día, fijo (admin lo borra con confirmación); los demás roles solo ven el listado de hoy
+app/trabajo.tsx        orden de trabajo del día: fecha, RuedaCristal 1–4 y «Sortear» (solo admin) con el personal DISPONIBLE;
+                       uno por día, fijo (admin lo borra con confirmación); los demás roles solo ven el listado de hoy.
+                       «Llamado de grupos»: admin «Llamar grupo N» (avisos push), todos ven EN TURNO / YA PASÓ en vivo
+lib/avisos.ts          Web Push en el cliente: estadoAvisos / activarAvisos / desactivarAvisos (tabla suscripciones_push)
+supabase/functions/llamar-grupo/index.ts  función Deno (un solo archivo, se pega en el panel): valida admin, avanza
+                       grupo_llamado y envía «Grupo N: es su turno» + nombres; cifrado RFC 8291 propio (WebCrypto)
 app/personal.tsx       personal (solo admin): 12 filas al inicio, «+» flotante hasta 50, nombre + estado (Select con
                        «+ Nuevo estado»), ✕ por fila, «Guardar» (descarta filas vacías), aviso al salir sin guardar
 data/personal.ts       Persona, ESTADOS_BASE (DISPONIBLE, VACACIONES, AGREGADO, COMISIÓN, NO DISPONIBLE), normalizarEstado
-data/trabajo.ts        OrdenTrabajo, sortearGrupos (Fisher–Yates; el último grupo lleva los sobrantes), enBloque
+data/trabajo.ts        OrdenTrabajo (grupos = nombres), sortearGrupos (Fisher–Yates; el último grupo lleva los sobrantes)
 components/RuedaCristal.tsx  rueda selectora de cristal (arrastrar, tocar, ▲▼, rueda del mouse en web)
 app/reporte.tsx        reporte PDF (?perro=): vista previa en iframe (web) + «Imprimir / Guardar PDF» (todos los roles)
 components/Graficas.tsx  Radar (ejes numerados + leyenda), LineaEvolucion (escala 40–100, línea del mínimo apto) y
@@ -108,7 +114,7 @@ components/AvisoError.tsx  aviso flotante cuando Supabase rechaza un cambio
 supabase/migrations/   esquema inicial (tablas, enums, triggers, RLS, siembra de los 57 caniles)
 supabase/seed.sql      65 perros de ejemplo (opcional; lo genera `node scripts/seed-sql.mjs` desde data/mock.ts)
 data/dobleCiego.ts     PISTAS (3, 6 y 10 en blanco), RESULTADOS, dictamen()
-public/                manifest.json, sw.js, íconos (icon-192/512 «any», icon-maskable-512, apple-touch-icon)
+public/                manifest.json, sw.js (caché + `push` y `notificationclick` → /trabajo), íconos (icon-192/512 «any», icon-maskable-512, apple-touch-icon)
 scripts/iconos.mjs     regenera TODOS los íconos (web y nativos) desde assets/icono-fuente.jpg con Chrome
 scripts/check.mjs      verificación con Playwright
 ```
@@ -162,11 +168,14 @@ Hoy la sesión es **simulada** (selector "Rol: …" en la barra superior). Con S
 - `bitacora` (perro_id, fecha única por perro, ejercicios jsonb, horas_olfativo, ciclos, temp_corporal, observaciones)
 - `doble_ciego` (perro_id, fecha, set_time_min, pistas jsonb[10], firmas jsonb, observaciones)
 - `control_vet` (perro_id, fecha, peso, temperatura, vacunas, desparasitacion, observaciones, veterinario)
-- `orden_trabajo` (fecha PK, bloques text[] ⊂ {A,B,C}, tamano 1–4, grupos jsonb de ids, creado_por, creado_en) —
-  `20261215000000_orden_trabajo.sql`: leen todos; insert/delete solo `rol_actual() = 'admin'`; sin update (queda fijo).
+- `orden_trabajo` (fecha PK, tamano 1–4, grupos jsonb de nombres de personas, creado_por, creado_en) —
+  `20261215000000_orden_trabajo.sql` + `20261217000000_trabajo_personal.sql` (quita bloques, borra órdenes con perros): leen todos; insert/delete solo `rol_actual() = 'admin'`; sin update (queda fijo).
   Si la tabla no existe la app guarda el orden solo en el dispositivo y avisa al admin.
 - `personal` (id, nombre, estado texto, orden) y `estados_personal` (nombre PK: estados creados por el admin) —
   `20261216000000_personal.sql`: las 4 operaciones solo `rol_actual() = 'admin'`. Sin tablas = solo en el dispositivo.
+- `20261218000000_llamado_grupos.sql`: `orden_trabajo.grupo_llamado` (0 = ninguno) + `llamado_en` (solo los cambia la
+  función, con la clave secreta) · `suscripciones_push` (endpoint PK, p256dh, auth, user_id; cada usuario los suyos) ·
+  Realtime en `orden_trabajo`.
 - Todo registro tiene FK a perros `on delete cascade` e índice en perro_id. El plan 2027 sigue en `data/plan.ts`.
 RLS: lectura para `authenticated`; insert/update/delete solo si `private.puede_editar()` (security definer,
 `search_path=''`, rol admin|veterinario). Perfiles: cada uno ve el suyo; el admin ve todos y cambia roles. `anon` sin acceso.
@@ -175,6 +184,8 @@ Asignar roles: `update perfiles set rol = 'admin' where id = (select id from aut
 ### Conectar Supabase
 1. Aplicar la migración (y opcional `supabase/seed.sql`). 2. Copiar `.env.example` a `.env` con URL y clave publicable.
 3. `npx expo start --web --clear` (Metro guarda en caché las variables `EXPO_PUBLIC_*`). Sin `.env` = modo demo.
+4. Avisos: Edge Functions → Deploy a new function → Via Editor → «llamar-grupo» → pegar `supabase/functions/llamar-grupo/index.ts`
+   (Verify JWT activo). Secrets: las 3 líneas de `.env.vapid.local`. `EXPO_PUBLIC_VAPID_PUBLIC_KEY` ya está en `.env` y Vercel.
 
 ## Calificación
 ### Escala de los desplegables (cualitativo → puntos)
@@ -243,7 +254,17 @@ El promedio por explosivo («Detección de TNT») entra en fortalezas/debilidade
 | 7 | Supabase: esquema, RLS, auth, login, store con Supabase + modo demo de respaldo | ✅ proyecto `oceoyeqlvaarqingsugm` con esquema + seed; `.env` creado |
 | 8 | PWA final (íconos, offline) y despliegue | ✅ íconos + Vercel (`perreros.vercel.app`); offline básico (sw.js) |
 | 9 | Orden de trabajo del día («Trabajo»): sorteo aleatorio de disponibles en grupos de 1–4 | ✅ en main |
-| 10 | Personal de la unidad (solo admin): nombres + estado; luego se conectará con «Trabajo» | 🚧 rama `desarrollo` |
+| 10 | Personal de la unidad (solo admin): nombres + estado | ✅ en main |
+| 11 | «Trabajo» sortea al personal DISPONIBLE (ya no caninos ni bloques) | ✅ en main |
+| 12 | Llamado de grupos con avisos push + grupo en turno en vivo | ✅ en main (falta pegar migración y función en Supabase) |
+
+## Flujo de trabajo (obligatorio)
+1. **Antes de integrar una función nueva o cambiar una existente, hacer preguntas** al usuario (AskUserQuestion):
+   para aclarar lo que pide y para proponer mejoras según criterio propio. Resumir la función como quedaría y
+   esperar su «sí» antes de escribir código.
+2. **Todo se hace primero en la rama `desarrollo`**; el usuario lo prueba en local (`npx expo start --web`).
+3. **Solo si el usuario aprueba**: commit en `desarrollo` → `git merge --ff-only` a `main` → `git push origin main`
+   (Vercel despliega producción) → volver a `desarrollo`. Nunca tocar `main` sin su aprobación.
 
 ## Commits
 - **Solo cuando el usuario lo pida explícitamente.**
@@ -304,3 +325,8 @@ El promedio por explosivo («Detección de TNT») entra en fortalezas/debilidade
   `npm run check` lo recorre (admin marca A y B y sortea grupos de 4, usuario lo ve sin poder borrar, admin borra) → `checks/*-e8-*.png`.
 - 2026-12-16: «Personal»: el estado se mantiene hasta cambiarlo (no es por día); estados nuevos en mayúsculas, se borran
   solo si nadie los usa; los 5 de fábrica no. Aún no se conecta con «Trabajo». Check → `checks/*-e9-*.png`.
+- 2026-12-17: «Trabajo» sortea personas (estado DISPONIBLE del Personal), sin bloques; el orden guarda copia de los nombres
+  para que lo vean todos los roles. Turno general seguido entre grupos. Orden viejo con ids de perros → el admin lo borra.
+- 2026-12-17: Llamado de grupos: avisos a todos los dispositivos que los activaron (cualquier rol), texto «Grupo N: es su
+  turno» + nombres; EN TURNO / YA PASÓ en pantalla como respaldo. iPhone solo con la app instalada (iOS ≥ 16.4).
+  Por pedido del usuario esta función se publicó directo en `main` (sin vista previa): excepción puntual al flujo.
